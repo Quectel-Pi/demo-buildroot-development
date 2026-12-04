@@ -1,0 +1,122 @@
+#!/bin/sh
+#
+# qpi-media: Quectel Pi M2 音视频播放 demo
+#
+# 视频: GStreamer + Rockchip MPP 硬解，输出到 kmssink(直接驱动屏幕)
+#       或 waylandsink(Weston 已运行时)。
+# 音频: 板载 ES8389 声卡，优先 PulseAudio(pulsesink)，否则 ALSA(alsasink)。
+#
+# 依赖(官方 SDK 已内置): gstreamer1 / rockchip-mpp / alsa-utils / pulseaudio
+
+[ -f /etc/profile.d/gst.sh ] && . /etc/profile.d/gst.sh
+
+usage() {
+    echo "Usage: qpi-media <command> [args]"
+    echo "  info            列出音频(ALSA)与视频(DRM)设备"
+    echo "  test            播放内置测试图像 + 440Hz 提示音"
+    echo "  play <file>     播放音视频文件(自动识别)"
+    echo "  audio <file>    只播放音频"
+    echo "  video <file>    只播放视频"
+    echo "  stop            停止所有播放"
+}
+
+# 是否已运行 PulseAudio
+pulse_running() {
+    [ -S /run/pulse/native ] || pidof pulseaudio >/dev/null 2>&1
+}
+
+# 音频 sink
+asink() {
+    if pulse_running; then
+        echo pulsesink
+    else
+        echo alsasink
+    fi
+}
+
+# 视频 sink: 有 wayland 用 waylandsink, 否则 kmssink 直接驱动屏幕
+vsink() {
+    if [ -n "$WAYLAND_DISPLAY" ] || \
+       [ -S "${XDG_RUNTIME_DIR:-/run/xdg}/wayland-1" ]; then
+        echo waylandsink
+    else
+        echo kmssink
+    fi
+}
+
+stop_all() {
+    p=$(pidof gst-launch-1.0)
+    [ -n "$p" ] && kill $p 2>/dev/null
+}
+
+# 把用户传入的路径转成绝对路径，兼容相对路径与手工输入的 file:// URI
+abs_path() {
+    p=$1
+    case "$p" in
+        file://*) p=${p#file://} ;;
+    esac
+    case "$p" in
+        /*) ;;
+        *) p="$(pwd)/$p" ;;
+    esac
+    readlink -f "$p" 2>/dev/null || echo "$p"
+}
+
+# 校验文件参数并输出绝对路径；不存在时返回非 0
+need_file() {
+    f=$(abs_path "$1")
+    if [ ! -f "$f" ]; then
+        echo "qpi-media: 文件不存在: $1" >&2
+        return 1
+    fi
+    echo "$f"
+}
+
+case "$1" in
+    info)
+        echo "== 音频设备 (ALSA) =="
+        cat /proc/asound/cards 2>/dev/null || echo "  无 ALSA 声卡"
+        aplay -l 2>/dev/null
+        echo "== 视频设备 (DRM) =="
+        for d in /sys/class/drm/card*; do
+            [ -d "$d" ] || continue
+            for c in "$d"/card*-*; do
+                [ -e "$c/status" ] || continue
+                printf '%s: %s\n' "${c##*/}" "$(cat "$c/status")"
+            done
+        done
+        ;;
+    test)
+        echo "播放 5 秒测试图像 ..."
+        gst-launch-1.0 videotestsrc num-buffers=150 ! videoconvert ! "$(vsink)" \
+            >/dev/null 2>&1
+        echo "播放 3 秒 440Hz 提示音 ..."
+        gst-launch-1.0 audiotestsrc freq=440 num-buffers=150 ! audioconvert ! \
+            audioresample ! "$(asink)" >/dev/null 2>&1
+        ;;
+    play)
+        f=$(need_file "$2") || exit 1
+        gst-launch-1.0 playbin uri="file://$f" \
+            video-sink="$(vsink)" audio-sink="$(asink)"
+        ;;
+    audio)
+        f=$(need_file "$2") || exit 1
+        gst-launch-1.0 playbin uri="file://$f" audio-sink="$(asink)"
+        ;;
+    video)
+        f=$(need_file "$2") || exit 1
+        gst-launch-1.0 playbin uri="file://$f" \
+            video-sink="$(vsink)" audio-sink="$(asink)"
+        ;;
+    stop)
+        stop_all
+        ;;
+    ""|-h|--help)
+        usage
+        exit 1
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac

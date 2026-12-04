@@ -1,0 +1,7 @@
+config BR2_PACKAGE_QPI_MEDIA
+	bool "qpi-media"
+	help
+	  Quectel Pi M2 audio/video demo. Plays audio and video files
+	  through GStreamer + Rockchip MPP (hardware decode) and ALSA /
+	  PulseAudio on the ES8389 codec.
+	  Installs /opt/qpi-demo/qpi-media.

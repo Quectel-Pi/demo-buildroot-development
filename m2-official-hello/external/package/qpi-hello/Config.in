@@ -1,0 +1,4 @@
+config BR2_PACKAGE_QPI_HELLO
+	bool "qpi-hello"
+	help
+	  Hello World demo. Installs /opt/qpi-demo/helloworld.
