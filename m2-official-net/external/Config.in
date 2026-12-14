@@ -1,0 +1,3 @@
+menu "Quectel Pi M2 Network demo"
+source "$BR2_EXTERNAL_QPINET_PATH/package/qpi-net/Config.in"
+endmenu

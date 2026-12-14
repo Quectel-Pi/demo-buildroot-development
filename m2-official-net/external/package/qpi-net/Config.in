@@ -1,0 +1,7 @@
+config BR2_PACKAGE_QPI_NET
+	bool "qpi-net"
+	help
+	  Quectel Pi M2 network demo. Shows the Ethernet / Wi-Fi state,
+	  scans and connects to Wi-Fi (FCS960K), and runs iperf3
+	  bandwidth tests.
+	  Installs /opt/qpi-demo/qpi-net.

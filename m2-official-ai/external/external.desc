@@ -1,0 +1,2 @@
+name: QPIAI
+desc: Quectel Pi M2 NPU AI demo (RKNN runtime) for the official RK3576 Buildroot SDK

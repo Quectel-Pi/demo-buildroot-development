@@ -1,0 +1,172 @@
+#!/bin/sh
+# qpi-ai: Quectel Pi M2 NPU demo
+# 封装官方 SDK 内置的 Rockchip RKNN 工具，演示 NPU 基准测试、
+# 图像分类与目标检测。模型与测试图由 SDK 的 rknpu2 安装到
+# /usr/share/model。
+
+MODEL_DIR=${QPI_AI_MODEL_DIR:-/usr/share/model}
+MOBILENET=$MODEL_DIR/RK3576/mobilenet_v1.rknn
+YOLO_DIR=$MODEL_DIR/yolov5
+YOLO=$YOLO_DIR/RK3576/yolov5s-640-640.rknn
+IMAGES=${QPI_AI_IMAGES:-/opt/qpi-demo/images}
+OUT=${QPI_AI_OUT:-/tmp/qpi-ai-result.jpg}
+
+usage() {
+    cat <<EOF
+Usage: qpi-ai <command> [args]
+
+  info                           NPU driver / runtime version and models
+  bench [MODEL] [LOOPS] [CORES]  NPU benchmark
+                                 MODEL: yolov5 (default), mobilenet or a .rknn file
+                                 LOOPS default 100
+                                 CORES: 0 auto (default), 1 core0, 2 core1, 3 both
+  classify [IMAGE]               MobileNet top-5, default $MODEL_DIR/cat_224x224.jpg
+  demo [IMAGE] [OUT] [LOOPS]     self-contained YOLOv5 pipeline (preprocess,
+                                 quantize, NPU run, decode, NMS, draw box)
+                                 default $YOLO_DIR/model/bus.jpg -> $OUT
+  detect [IMAGE] [OUT]           YOLOv5 detection, default bus.jpg
+                                 the annotated picture is saved to $OUT
+  show [IMAGE]                   show the picture on the screen (HDMI / MIPI)
+                                 default $OUT (the last detect result)
+                                 fullscreen waylandsink, kmssink as fallback
+
+Reference images: $IMAGES
+EOF
+}
+
+# 校验文件存在并输出绝对路径
+abs() {
+    [ -f "$1" ] || { echo "qpi-ai: 文件不存在: $1" >&2; exit 1; }
+    readlink -f "$1" 2>/dev/null || echo "$1"
+}
+
+# 默认测试图：优先用模型目录里的，缺失时用镜像内置的参考图片
+ref_img() {
+    if [ -f "$YOLO_DIR/model/bus.jpg" ]; then
+        echo "$YOLO_DIR/model/bus.jpg"
+    else
+        echo "$IMAGES/bus.jpg"
+    fi
+}
+
+# 校验可执行文件是否已安装到镜像
+need_bin() {
+    command -v "$1" >/dev/null 2>&1 && return 0
+    echo "qpi-ai: 未找到 $1，请在 menuconfig 中启用 rknpu2 相关选项后重新编译" >&2
+    exit 1
+}
+
+info() {
+    mountpoint -q /sys/kernel/debug 2>/dev/null ||
+        mount -t debugfs none /sys/kernel/debug 2>/dev/null
+    ver=$(cat /sys/kernel/debug/rknpu/version 2>/dev/null || echo unknown)
+    load=$(cat /sys/kernel/debug/rknpu/load 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//')
+    [ -n "$load" ] || load=unknown
+    rt=$(tr -c '[:print:]' '\n' < /usr/lib/librknnrt.so 2>/dev/null |
+        grep -m 1 'librknnrt version' || echo unknown)
+    echo "NPU driver: ${ver#*driver: }"
+    echo "NPU load:   $load"
+    echo "Runtime:    ${rt#*version: }"
+    echo "Tools:"
+    for b in rknn_benchmark rknn_yolov5_demo rknn_common_test; do
+        if command -v $b >/dev/null 2>&1; then
+            echo "  $b: $(command -v $b)"
+        else
+            echo "  $b: not installed"
+        fi
+    done
+    echo "Models:"
+    find "$MODEL_DIR" -name '*.rknn' 2>/dev/null | sort | sed 's/^/  /'
+}
+
+bench() {
+    need_bin rknn_benchmark
+    img=$(ref_img)
+    case "${1:-yolov5}" in
+        yolov5) model=$YOLO ;;
+        mobilenet) model=$MOBILENET; img=$MODEL_DIR/cat_224x224.jpg ;;
+        *) model=$(abs "$1") ;;
+    esac
+    [ -f "$model" ] || { echo "qpi-ai: 缺少模型: $model" >&2; exit 1; }
+    loops=${2:-100}
+    cores=${3:-0}
+    echo "Model: $model"
+    echo "Loops: $loops  Cores: $cores (0 auto, 1 core0, 2 core1, 3 both)"
+    rknn_benchmark "$model" "$img" "$loops" "$cores"
+}
+
+classify() {
+    need_bin rknn_common_test
+    img=${1:-$MODEL_DIR/cat_224x224.jpg}
+    [ -f "$img" ] || img=$IMAGES/cat_224x224.jpg
+    img=$(abs "$img")
+    [ -f "$MOBILENET" ] || { echo "qpi-ai: 缺少模型: $MOBILENET" >&2; exit 1; }
+    rknn_common_test "$MOBILENET" "$img" 1
+}
+
+detect() {
+    need_bin rknn_yolov5_demo
+    img=$(abs "${1:-$(ref_img)}")
+    out=${2:-$OUT}
+    case "$out" in
+        /*) ;;
+        *) out="$PWD/$out" ;;
+    esac
+    [ -f "$YOLO" ] || { echo "qpi-ai: 缺少模型: $YOLO" >&2; exit 1; }
+    rm -f "$out"
+    # demo 从当前目录读取 ./model/coco_80_labels_list.txt
+    (cd "$YOLO_DIR" && rknn_yolov5_demo "$YOLO" "$img" letterbox "$out") || exit 1
+    [ -f "$out" ] || { echo "qpi-ai: 未生成结果图片" >&2; exit 1; }
+    echo "Result: $out"
+}
+
+# 自实现的 YOLOv5 全链路推理（不做厂商 demo 的二次封装）
+demo() {
+    bin=$(dirname "$0")/qpi-ai-demo
+    [ -x "$bin" ] || { echo "qpi-ai: 未找到 $bin，请确认镜像已启用 qpi-ai" >&2; exit 1; }
+    img=$(abs "${1:-$(ref_img)}")
+    out=${2:-$OUT}
+    case "$out" in
+        /*) ;;
+        *) out="$PWD/$out" ;;
+    esac
+    [ -f "$YOLO" ] || { echo "qpi-ai: 缺少模型: $YOLO" >&2; exit 1; }
+    "$bin" "$YOLO" "$img" "$out" "${3:-1}" || exit 1
+}
+
+# 在屏幕（HDMI / MIPI）上显示图片
+show() {
+    need_bin gst-launch-1.0
+    img=$(abs "${1:-$OUT}")
+    # Weston 在跑时用 waylandsink：由桌面合成器上屏，一定在最上层
+    sock=
+    for s in "${XDG_RUNTIME_DIR:-/run}"/wayland-[0-9]* /run/wayland-[0-9]* /run/user/*/wayland-[0-9]*; do
+        if [ -S "$s" ]; then sock=$s; break; fi
+    done
+    if [ -n "$sock" ]; then
+        echo "Display: waylandsink (fullscreen, $sock)"
+        XDG_RUNTIME_DIR=$(dirname "$sock") WAYLAND_DISPLAY=$(basename "$sock") \
+            gst-launch-1.0 -q filesrc location="$img" ! jpegdec ! videoconvert ! \
+            imagefreeze ! waylandsink fullscreen=true
+        return
+    fi
+    # 没有 Weston 时直接输出到 KMS 平面
+    if [ -e /dev/dri/card0 ]; then
+        echo "Display: kmssink (fullscreen)"
+        gst-launch-1.0 -q filesrc location="$img" ! jpegdec ! videoconvert ! \
+            imagefreeze ! kmssink force-aspect-ratio=false fullscreen=true
+        return
+    fi
+    echo "qpi-ai: 未找到可用的显示输出" >&2
+    exit 1
+}
+
+case "$1" in
+    info) info ;;
+    bench) shift; bench "$@" ;;
+    classify) classify "$2" ;;
+    demo) demo "$2" "$3" "$4" ;;
+    detect) detect "$2" "$3" ;;
+    show) show "$2" ;;
+    *) usage; exit 1 ;;
+esac

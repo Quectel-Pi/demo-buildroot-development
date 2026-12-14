@@ -1,0 +1,15 @@
+config BR2_PACKAGE_QPI_AI
+	bool "qpi-ai"
+	depends on BR2_PACKAGE_RKNPU2
+	help
+	  Quectel Pi M2 NPU demo script, installed as
+	  /opt/qpi-demo/qpi-ai.
+
+	  It wraps the RKNN tools shipped by the official SDK
+	  (rknn_benchmark, rknn_yolov5_demo, rknn_common_test) to
+	  benchmark the NPU, classify an image and run YOLOv5
+	  object detection.
+
+	  The rknpu2 runtime is required. To use every command,
+	  also enable BR2_PACKAGE_RKNPU2_BENCHMARK and
+	  BR2_PACKAGE_RKNPU2_YOLOV5_DEMO in menuconfig.

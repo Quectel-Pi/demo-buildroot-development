@@ -1,0 +1,3 @@
+menu "Quectel Pi M2 Media demo"
+source "$BR2_EXTERNAL_QPIMEDIA_PATH/package/qpi-media/Config.in"
+endmenu

@@ -1,0 +1,5 @@
+config BR2_PACKAGE_QPI_LED
+	bool "qpi-led"
+	help
+	  Quectel Pi M2 BSP demo. Blinks the onboard USER LED (D0407) via PWM0.
+	  Installs /opt/qpi-demo/led-blink.

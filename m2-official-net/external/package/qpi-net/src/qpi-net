@@ -1,0 +1,125 @@
+#!/bin/sh
+#
+# qpi-net: Quectel Pi M2 网络通信 demo
+#
+# 覆盖: 查看 eth0/wlan0 网络状态、扫描/连接 Wi-Fi(FCS960K, wlan0)、
+#       以及 iperf3 带宽测试。
+#
+# 依赖(官方 SDK 已内置): wpa_supplicant + wpa_cli / iperf3 / busybox ip
+
+WIFI=wlan0
+WPA="wpa_cli -i $WIFI"
+
+usage() {
+    echo "Usage: qpi-net <command> [args]"
+    echo "  status                显示 eth0/wlan0 的 IP、路由、DNS"
+    echo "  scan                  扫描附近 Wi-Fi 热点"
+    echo "  wifi <SSID> [密码]    连接 Wi-Fi(开放网络省略密码)"
+    echo "  wifi off              断开并忘记已保存的 Wi-Fi"
+    echo "  iperf3 -s | -c <host> 带宽测试(服务端 / 客户端)"
+}
+
+status() {
+    for i in eth0 $WIFI; do
+        if [ ! -d /sys/class/net/$i ]; then
+            echo "$i: not found"
+            continue
+        fi
+        addr=$(ip -4 -o addr show dev $i 2>/dev/null | awk '{print $4}')
+        echo "$i: $(cat /sys/class/net/$i/operstate)  ${addr:-no IP}"
+    done
+    ssid=$($WPA status 2>/dev/null | sed -n 's/^ssid=//p')
+    [ -n "$ssid" ] && echo "wifi: 已连接 $ssid"
+    route -n 2>/dev/null | awk '$1 == "0.0.0.0" {print "route: default via "$2}'
+    sed -n 's/^nameserver /dns: /p' /etc/resolv.conf 2>/dev/null
+}
+
+need_wpa() {
+    $WPA ping >/dev/null 2>&1 && return 0
+    echo "qpi-net: wpa_supplicant 未运行，请先启动 Wi-Fi" >&2
+    exit 1
+}
+
+scan() {
+    need_wpa
+    $WPA scan >/dev/null
+    sleep 3
+    $WPA scan_results
+}
+
+connect() {
+    need_wpa
+    $WPA remove_network all >/dev/null
+    id=$($WPA add_network)
+    $WPA set_network "$id" ssid "\"$1\"" >/dev/null || {
+        echo "qpi-net: SSID 无效" >&2; exit 1; }
+    if [ -n "$2" ]; then
+        $WPA set_network "$id" psk "\"$2\"" >/dev/null || {
+            echo "qpi-net: 密码需 8~63 位" >&2; exit 1; }
+    else
+        $WPA set_network "$id" key_mgmt NONE >/dev/null
+    fi
+    $WPA enable_network "$id" >/dev/null
+    $WPA save_config >/dev/null
+
+    echo "正在连接 $1 ..."
+    i=0
+    until $WPA status | grep -q '^wpa_state=COMPLETED'; do
+        [ $i -lt 20 ] || { echo "qpi-net: 连接失败，请检查 SSID/密码" >&2; exit 1; }
+        sleep 1
+        i=$((i + 1))
+    done
+
+    # 等待 DHCP 分配 IP
+    i=0
+    until ip -4 -o addr show dev $WIFI 2>/dev/null | grep -q inet; do
+        [ $i -lt 15 ] || { echo "qpi-net: 已连接，暂未获取 IP" >&2; break; }
+        sleep 1
+        i=$((i + 1))
+    done
+    status
+}
+
+off() {
+    need_wpa
+    $WPA remove_network all >/dev/null
+    $WPA save_config >/dev/null
+    ip addr flush dev $WIFI 2>/dev/null
+    echo "Wi-Fi: 已断开"
+}
+
+iperf3_run() {
+    if ! command -v iperf3 >/dev/null 2>&1; then
+        echo "qpi-net: 未安装 iperf3" >&2
+        exit 1
+    fi
+    if [ "$1" = "-s" ]; then
+        echo "iperf3 服务端已启动(Ctrl+C 停止)"
+        iperf3 -s
+    elif [ "$1" = "-c" ] && [ -n "$2" ]; then
+        iperf3 -c "$2"
+    else
+        echo "qpi-net: 用法 iperf3 -s | iperf3 -c <server-ip>" >&2
+        exit 1
+    fi
+}
+
+case "$1" in
+    status|"")
+        status
+        ;;
+    scan)
+        scan
+        ;;
+    wifi)
+        [ -n "$2" ] || { usage; exit 1; }
+        if [ "$2" = off ]; then off; else connect "$2" "$3"; fi
+        ;;
+    iperf3)
+        iperf3_run "$2" "$3"
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac
