@@ -103,7 +103,7 @@ This repository provides example code only and does not include the official SDK
 
 ## Reporting issues
 
-If you encounter any problems during use, feel free to submit a technical inquiry on the official Quectel forum; our technical support team will respond as soon as possible. Issues and Pull Requests are welcome to improve this project.
+If you encounter any issues during use, please submit technical inquiries on the [Quectel Official Forum](https://forumschinese.quectel.com/c/quectel-pi/58). Our technical support team will respond promptly. Feel free to submit Issues and Pull Requests to improve this project.
 
 ## License
 
